@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """
-Immich Sorteer: één webapp om foto's van telefoonaccounts te archiveren
+Immich-archiver: één webapp om foto's van telefoonaccounts te archiveren
 (naar de SMB-share) of te verwijderen, vanuit een fotoraster met meervoudige selectie.
 
 De API-keys blijven op de server; de browser praat alleen met deze app.
 """
 import base64
 import hashlib
+import hmac
+import ipaddress
 import logging
 import os
+import time
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import requests
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 
 IMMICH_URL = os.environ["IMMICH_URL"].rstrip("/") + "/api"
@@ -29,13 +33,131 @@ ADMIN_KEY = os.environ.get("ADMIN_API_KEY", "").strip()
 LIBRARY_ID = os.environ.get("EXTERNAL_LIBRARY_ID", "").strip()
 FORCE_DELETE = os.environ.get("FORCE_DELETE", "false").lower() == "true"
 DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
+# Beveiliging (beide optioneel)
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+ALLOWED_NETWORKS = [ipaddress.ip_network(n.strip(), strict=False)
+                    for n in os.environ.get("ALLOWED_NETWORKS", "").split(",") if n.strip()]
+ACCESS_LOG = os.environ.get("ACCESS_LOG", "false").lower() == "true"
 PAGE_SIZE = 150
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-log = logging.getLogger("sorteer")
+log = logging.getLogger("archiver")
 session = requests.Session()
-app = FastAPI()
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 STATIC = Path(__file__).parent / "static"
+
+
+# ---------- Toegang ----------
+
+COOKIE = "ia_session"
+SESSION_TOKEN = hmac.new(hashlib.sha256(APP_PASSWORD.encode()).digest(),
+                         b"immich-archiver-session", hashlib.sha256).hexdigest()
+PUBLIC_PATHS = {"/login", "/manifest.json", "/icon-180.png", "/icon-192.png", "/icon-512.png"}
+_failures = {}  # ip -> [tijdstippen van mislukte logins]
+
+
+def client_ip(request: Request):
+    return request.client.host if request.client else ""
+
+
+def ip_allowed(ip):
+    if not ALLOWED_NETWORKS:
+        return True
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if addr.version == 6 and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return any(addr in net for net in ALLOWED_NETWORKS)
+
+
+def logged_in(request: Request):
+    return not APP_PASSWORD or hmac.compare_digest(request.cookies.get(COOKIE, ""), SESSION_TOKEN)
+
+
+@app.middleware("http")
+async def access_control(request: Request, call_next):
+    ip = client_ip(request)
+    if not ip_allowed(ip):
+        log.warning("Geweigerd: %s niet in ALLOWED_NETWORKS", ip)
+        return JSONResponse({"detail": "geen toegang"}, status_code=403)
+    if request.url.path not in PUBLIC_PATHS and not logged_in(request):
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"detail": "niet ingelogd"}, status_code=401)
+        return RedirectResponse("/login", status_code=303)
+    return await call_next(request)
+
+
+LOGIN_HTML = """<!DOCTYPE html><html lang="nl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#111111">
+<link rel="manifest" href="/manifest.json"><link rel="apple-touch-icon" href="/icon-180.png">
+<title>Inloggen</title><style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#111;color:#eee;
+font:16px -apple-system,system-ui,sans-serif}form{width:min(320px,90vw);display:flex;flex-direction:column;gap:12px}
+input,button{font-size:17px;padding:12px;border-radius:10px;border:1px solid #333;background:#1c1c1c;color:#eee}
+button{background:#4c8dff;border:0;font-weight:600}p{color:#ff7a7a;margin:0;min-height:1.2em}</style></head>
+<body><form method="post" action="/login"><h2 style="margin:0">Foto's sorteren</h2>
+<input type="password" name="password" placeholder="Wachtwoord" autocomplete="current-password" autofocus>
+<p>__MSG__</p><button>Inloggen</button></form></body></html>"""
+
+
+def login_page(msg="", status=200):
+    return HTMLResponse(LOGIN_HTML.replace("__MSG__", msg), status_code=status)
+
+
+@app.get("/login")
+def login_form(request: Request):
+    if not APP_PASSWORD or logged_in(request):
+        return RedirectResponse("/", status_code=303)
+    return login_page()
+
+
+@app.post("/login")
+async def login(request: Request):
+    if not APP_PASSWORD:
+        return RedirectResponse("/", status_code=303)
+    ip, now = client_ip(request), time.time()
+    recent = [t for t in _failures.get(ip, []) if now - t < 600]
+    if len(recent) >= 5:
+        return login_page("Te veel pogingen, probeer het over 10 minuten opnieuw.", 429)
+    form = parse_qs((await request.body()).decode(errors="replace"))
+    given = form.get("password", [""])[0]
+    if not hmac.compare_digest(given.encode(), APP_PASSWORD.encode()):
+        _failures[ip] = recent + [now]
+        log.warning("Mislukte login vanaf %s", ip)
+        return login_page("Onjuist wachtwoord.", 401)
+    _failures.pop(ip, None)
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    resp = RedirectResponse("/", status_code=303)
+    resp.set_cookie(COOKIE, SESSION_TOKEN, max_age=365 * 86400, httponly=True, samesite="lax", secure=secure)
+    log.info("Ingelogd vanaf %s", ip)
+    return resp
+
+
+@app.get("/logout")
+def logout():
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(COOKIE)
+    return resp
+
+
+# ---------- Foutafhandeling ----------
+
+@app.exception_handler(requests.HTTPError)
+async def upstream_http_error(request: Request, exc: requests.HTTPError):
+    status = exc.response.status_code if exc.response is not None else 0
+    if status == 404:
+        log.debug("Immich 404 voor %s", request.url.path)
+        return JSONResponse({"detail": "niet gevonden"}, status_code=404)
+    log.warning("Immich gaf %s voor %s", status, request.url.path)
+    return JSONResponse({"detail": f"Immich gaf {status}"}, status_code=502)
+
+
+@app.exception_handler(requests.RequestException)
+async def upstream_unreachable(request: Request, exc: requests.RequestException):
+    log.warning("Immich niet bereikbaar voor %s: %s", request.url.path, type(exc).__name__)
+    return JSONResponse({"detail": "Immich niet bereikbaar"}, status_code=502)
 
 
 # ---------- Immich helpers ----------
@@ -50,7 +172,9 @@ def api(key, method, path, **kw):
     headers = kw.pop("headers", {})
     headers["x-api-key"] = key
     headers.setdefault("Accept", "application/json")
-    r = session.request(method, IMMICH_URL + path, headers=headers, timeout=120, **kw)
+    r = session.request(method, IMMICH_URL + path, headers=headers, timeout=kw.pop("timeout", 120), **kw)
+    if not r.ok:
+        r.close()
     r.raise_for_status()
     return r
 
@@ -95,17 +219,20 @@ def download(key, asset_id, dest, checksum):
 
 
 def copy_to_archive(key, asset_id):
+    """Kopieert het origineel naar het archief en geeft de bestandsnaam terug."""
     asset = api(key, "GET", f"/assets/{asset_id}").json()
     folder = ARCHIVE_ROOT / year_of(asset) / SUBFOLDER
     name = asset["originalFileName"]
     if DRY_RUN:
         log.info("[DRY RUN] %s -> %s", name, folder)
-        return
+        return name
     folder.mkdir(parents=True, exist_ok=True)
     dest = target_path(folder, name, asset.get("checksum"))
     if dest:
         download(key, asset_id, dest, asset.get("checksum"))
         log.info("Gekopieerd: %s", dest)
+    else:
+        log.info("Staat al in archief: %s", name)
     live_id = asset.get("livePhotoVideoId")
     if live_id:  # videodeel van een live photo ernaast zetten
         live = api(key, "GET", f"/assets/{live_id}").json()
@@ -113,25 +240,47 @@ def copy_to_archive(key, asset_id):
         live_dest = target_path(folder, os.path.splitext(name)[0] + ext, live.get("checksum"))
         if live_dest:
             download(key, live_id, live_dest, live.get("checksum"))
+    return name
 
 
-def trash(key, ids, force):
-    if DRY_RUN:
-        log.info("[DRY RUN] %d item(s) zouden verwijderd worden", len(ids))
-        return
-    api(key, "DELETE", "/assets", json={"ids": ids, "force": force})
+def asset_names(key, ids):
+    """Bestandsnamen voor de log; bij een fout het asset-id."""
+    names = {}
+    for asset_id in ids:
+        try:
+            names[asset_id] = api(key, "GET", f"/assets/{asset_id}", timeout=15).json().get("originalFileName", asset_id)
+        except requests.RequestException:
+            names[asset_id] = asset_id
+    return names
+
+
+def trash(key, ids, force, names, account_name):
+    what = "definitief verwijderd" if force else "naar prullenbak"
+    prefix = "[DRY RUN] zou " if DRY_RUN else ""
+    for asset_id in ids:
+        log.info("%s%s: %s (%s) %s", prefix, account_name, names.get(asset_id, asset_id), asset_id, what)
+    if not DRY_RUN:
+        api(key, "DELETE", "/assets", json={"ids": ids, "force": force})
 
 
 def proxy_media(key, path, request: Request):
     headers = {"Accept": "*/*"}
     if "range" in request.headers:
         headers["Range"] = request.headers["range"]
-    r = api(key, "GET", path, stream=True, headers=headers)
+    r = api(key, "GET", path, stream=True, headers=headers, timeout=30)
     out = {k: v for k, v in r.headers.items()
            if k.lower() in ("content-type", "content-length", "content-range", "accept-ranges", "etag")}
     out["Cache-Control"] = "private, max-age=86400"
-    return StreamingResponse(r.iter_content(256 * 1024), status_code=r.status_code, headers=out,
-                             background=None)
+
+    def body():
+        try:
+            yield from r.iter_content(256 * 1024)
+        except requests.RequestException:
+            log.warning("Stream afgebroken: %s", path.split("?")[0])
+        finally:
+            r.close()
+
+    return StreamingResponse(body(), status_code=r.status_code, headers=out)
 
 
 # ---------- API voor de frontend ----------
@@ -147,7 +296,9 @@ def assets(account: int, page: int = 1):
     body = {"page": page, "size": PAGE_SIZE, "order": "desc", "visibility": "timeline"}
     try:
         res = api(key, "POST", "/search/metadata", json=body).json()["assets"]
-    except requests.HTTPError:
+    except requests.HTTPError as e:
+        if e.response is None or e.response.status_code != 400:
+            raise
         body.pop("visibility")  # oudere Immich-versies kennen dit veld niet
         res = api(key, "POST", "/search/metadata", json=body).json()["assets"]
     items = [{
@@ -182,35 +333,36 @@ class Action(BaseModel):
 
 @app.post("/api/archive")
 def archive(a: Action):
-    key = acct(a.account)["key"]
-    done, failed = [], []
+    account = acct(a.account)
+    key = account["key"]
+    done, failed, names = [], [], {}
     for asset_id in a.ids:
         try:
-            copy_to_archive(key, asset_id)
+            names[asset_id] = copy_to_archive(key, asset_id)
             done.append(asset_id)
         except Exception as e:
             log.error("Archiveren mislukt voor %s: %s", asset_id, e)
             failed.append(asset_id)
     if done:
-        trash(key, done, FORCE_DELETE)  # pas weg na geslaagde kopie
+        trash(key, done, FORCE_DELETE, names, account["name"])  # pas weg na geslaagde kopie
         if ADMIN_KEY and LIBRARY_ID and not DRY_RUN:
             try:
                 api(ADMIN_KEY, "POST", f"/libraries/{LIBRARY_ID}/scan")
-            except Exception as e:
+            except requests.RequestException as e:
                 log.warning("Scan starten mislukt: %s", e)
     return {"done": done, "failed": failed}
 
 
 @app.post("/api/delete")
 def delete(a: Action):
-    key = acct(a.account)["key"]
-    trash(key, a.ids, False)  # altijd eerst naar de prullenbak
+    account = acct(a.account)
+    trash(account["key"], a.ids, False, asset_names(account["key"], a.ids), account["name"])  # altijd prullenbak
     return {"done": a.ids, "failed": []}
 
 
 @app.get("/api/config")
 def config():
-    return {"dryRun": DRY_RUN}
+    return {"dryRun": DRY_RUN, "login": bool(APP_PASSWORD)}
 
 
 @app.get("/")
@@ -232,3 +384,10 @@ def icon(size: int):
     if size not in (180, 192, 512) or not path.exists():
         raise HTTPException(404)
     return FileResponse(path)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    if not APP_PASSWORD and not ALLOWED_NETWORKS:
+        log.warning("Geen APP_PASSWORD of ALLOWED_NETWORKS ingesteld: iedereen in het netwerk heeft toegang")
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")), access_log=ACCESS_LOG)

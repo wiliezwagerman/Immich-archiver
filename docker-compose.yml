@@ -15,6 +15,10 @@ services:
       EXTERNAL_LIBRARY_ID: ""                        # id van de externe bibliotheek van het archiefaccount
       FORCE_DELETE: "false"                          # false = gearchiveerde foto's 30 dagen in prullenbak
       DRY_RUN: "true"                                # eerst testen, daarna op false
+      # Beveiliging (aanbevolen, beide optioneel en te combineren)
+      APP_PASSWORD: ""                               # wachtwoord voor de app; leeg = geen login
+      ALLOWED_NETWORKS: ""                           # bijv. "192.168.188.0/24,10.30.30.0/24"; leeg = alles
+      ACCESS_LOG: "false"                            # true = elk verzoek loggen (veel regels)
     volumes:
       # Linkerkant: pad waar de SMB-share op de host gekoppeld is.
       # Hieronder komen de mappen 2026/immich, 2025/immich enz.

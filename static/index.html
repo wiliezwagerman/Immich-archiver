@@ -55,6 +55,11 @@
   #vclose { background:none; border:0; color:#fff; font-size:26px; line-height:1; }
   #vmedia { flex:1; display:flex; align-items:center; justify-content:center; min-height:0; touch-action:pan-y; }
   #vmedia img, #vmedia video { max-width:100%; max-height:100%; object-fit:contain; }
+  .cell.noimg img { visibility:hidden; }
+  .cell.noimg::before { content:"🖼"; position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    font-size:22px; opacity:.35; }
+  .noprev { color:var(--muted); text-align:center; padding:20px; }
+  #logout { display:none; background:none; border:0; color:var(--muted); font-size:13px; padding:6px; }
   #vbar { display:flex; gap:8px; justify-content:center; padding:10px 12px calc(env(safe-area-inset-bottom) + 12px); }
   .nav { background:#222; }
   #toast { position:fixed; left:50%; transform:translateX(-50%); bottom:90px; z-index:40; background:#333; color:#fff;
@@ -65,6 +70,7 @@
 <header>
   <h1>Sorteren</h1>
   <div class="tabs" id="tabs"></div>
+  <button id="logout" onclick="location.href='/logout'">Uit</button>
 </header>
 <div id="banner">Testmodus: er wordt niets gekopieerd of verwijderd.</div>
 <main id="list"></main>
@@ -107,8 +113,20 @@ function fmtDay(d) {
 }
 function fmtDur(s) { return s ? s.split(".")[0].replace(/^0:0?|^00:0?/, "") : ""; }
 
+// Bij een verlopen of ontbrekende login terug naar het loginscherm
+const _fetch = window.fetch.bind(window);
+window.fetch = async (...args) => {
+  const r = await _fetch(...args);
+  if (r.status === 401) { location.href = "/login"; throw new Error("niet ingelogd"); }
+  return r;
+};
+
 async function init() {
-  try { const c = await (await fetch("/api/config")).json(); if (c.dryRun) $("#banner").style.display = "block"; } catch {}
+  try {
+    const c = await (await fetch("/api/config")).json();
+    if (c.dryRun) $("#banner").style.display = "block";
+    if (c.login) $("#logout").style.display = "block";
+  } catch {}
   const accs = await (await fetch("/api/accounts")).json();
   if (account >= accs.length) account = 0;
   $("#tabs").innerHTML = "";
@@ -157,7 +175,8 @@ function addItem(it) {
     $("#list").append(h, lastGrid);
   }
   const c = document.createElement("div"); c.className = "cell";
-  c.innerHTML = `<img loading="lazy" src="/api/thumb/${account}/${it.id}" alt=""><span class="check"></span>` +
+  c.innerHTML = `<img loading="lazy" src="/api/thumb/${account}/${it.id}" alt=""
+    onerror="this.parentElement.classList.add('noimg')"><span class="check"></span>` +
     (it.video ? `<span class="vid">▶ ${fmtDur(it.duration)}</span>` : "");
   bindPress(c, it.id);
   cells.set(it.id, c); lastGrid.appendChild(c);
@@ -254,7 +273,12 @@ function openViewer(i) {
     v.src = `/api/video/${account}/${it.id}`; v.controls = true; v.autoplay = true; v.playsInline = true;
     v.poster = `/api/preview/${account}/${it.id}`; m.appendChild(v);
   } else {
-    const img = document.createElement("img"); img.src = `/api/preview/${account}/${it.id}`; m.appendChild(img);
+    const img = document.createElement("img");
+    img.onerror = () => {
+      const d = document.createElement("div"); d.className = "noprev";
+      d.textContent = `Geen voorbeeld beschikbaar · ${it.name || ""}`; m.replaceChildren(d);
+    };
+    img.src = `/api/preview/${account}/${it.id}`; m.appendChild(img);
   }
   if (i > items.length - 20) loadMore();
 }
