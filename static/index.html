@@ -98,7 +98,7 @@
 <script>
 const $ = s => document.querySelector(s);
 let account = +(localStorage.getItem("account") || 0);
-let items = [], nextPage = 1, loading = false, gen = 0;
+let items = [], cursor = "", subPage = 1, hasMore = true, loading = false, gen = 0;
 const selected = new Set();
 const cells = new Map();
 let viewIdx = -1;
@@ -141,26 +141,29 @@ async function init() {
 }
 
 function reset() {
-  gen++; loading = false; items = []; nextPage = 1; cells.clear(); clearSel();
+  gen++; loading = false; items = []; cursor = ""; subPage = 1; hasMore = true; cells.clear(); clearSel();
   $("#list").innerHTML = ""; lastDay = null; loadMore();
 }
 
 let lastDay = null, lastGrid = null;
 async function loadMore() {
-  if (loading || !nextPage) return;
+  if (loading || !hasMore) return;
   loading = true; const g = gen;
   $("#more").textContent = "Laden…";
   try {
-    const r = await fetch(`/api/assets?account=${account}&page=${nextPage}`);
+    const r = await fetch(`/api/assets?account=${account}&before=${encodeURIComponent(cursor)}&page=${subPage}`);
     if (!r.ok) throw new Error(r.status);
     const data = await r.json();
     if (g !== gen) return;
-    data.items.forEach(addItem);
-    nextPage = data.next;
-    $("#more").textContent = nextPage ? "" : (items.length ? "Einde" : "Geen foto's");
+    data.items.forEach(it => { if (!cells.has(it.id)) addItem(it); });  // geen dubbele foto's
+    // Nieuwe cursor: verder vanaf de oudste foto van deze pagina. Zelfde cursor (veel foto's
+    // met precies hetzelfde tijdstip): volgende pagina binnen die cursor.
+    if (data.cursor && data.cursor !== cursor) { cursor = data.cursor; subPage = 1; } else subPage++;
+    hasMore = data.hasMore;
+    $("#more").textContent = hasMore ? "" : (items.length ? "Einde" : "Geen foto's");
   } catch (e) { $("#more").textContent = "Laden mislukt, scroll om opnieuw te proberen"; }
   finally { if (g === gen) loading = false; }
-  if (g === gen && nextPage && document.body.scrollHeight < innerHeight * 2) loadMore();
+  if (g === gen && hasMore && document.body.scrollHeight < innerHeight * 2) loadMore();
 }
 
 function addItem(it) {
@@ -174,7 +177,7 @@ function addItem(it) {
     lastGrid = document.createElement("div"); lastGrid.className = "grid";
     $("#list").append(h, lastGrid);
   }
-  const c = document.createElement("div"); c.className = "cell";
+  const c = document.createElement("div"); c.className = "cell"; c.dataset.id = it.id;
   c.innerHTML = `<img loading="lazy" src="/api/thumb/${account}/${it.id}" alt=""
     onerror="this.parentElement.classList.add('noimg')"><span class="check"></span>` +
     (it.video ? `<span class="vid">▶ ${fmtDur(it.duration)}</span>` : "");
@@ -182,18 +185,34 @@ function addItem(it) {
   cells.set(it.id, c); lastGrid.appendChild(c);
 }
 
+// Lang indrukken = selecteren. Scrollen breekt dat altijd af, ook als de vinger eerst even stil lag.
+let press = null, lastScroll = 0;
+addEventListener("scroll", () => {
+  lastScroll = Date.now();
+  if (press) { clearTimeout(press.timer); press = null; }
+}, { passive:true });
+
 function bindPress(el, id) {
-  let timer = null, long = false, sx = 0, sy = 0;
   el.addEventListener("pointerdown", e => {
-    long = false; sx = e.clientX; sy = e.clientY;
-    timer = setTimeout(() => { long = true; navigator.vibrate?.(20); toggle(id); }, 450);
+    if (press) clearTimeout(press.timer);
+    const p = { x:e.clientX, y:e.clientY, scrollY, long:false };
+    p.timer = setTimeout(() => {
+      if (press !== p || Math.abs(scrollY - p.scrollY) > 2) return;
+      p.long = true; navigator.vibrate?.(20); toggle(id);
+    }, 450);
+    press = p; el._press = p;
   });
   el.addEventListener("pointermove", e => {
-    if (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10) clearTimeout(timer);
+    if (press && (Math.abs(e.clientX - press.x) > 8 || Math.abs(e.clientY - press.y) > 8)) {
+      clearTimeout(press.timer); press = null;
+    }
   });
-  ["pointerup","pointercancel","pointerleave"].forEach(ev => el.addEventListener(ev, () => clearTimeout(timer)));
+  ["pointerup","pointercancel"].forEach(ev => el.addEventListener(ev, () => {
+    if (press) { clearTimeout(press.timer); press = null; }
+  }));
   el.addEventListener("click", () => {
-    if (long) return;
+    if (el._press?.long) { el._press = null; return; }   // was al een lange druk
+    if (Date.now() - lastScroll < 150) return;           // tik om het scrollen te stoppen
     if (selected.size) toggle(id); else openViewer(items.findIndex(i => i.id === id));
   });
   el.addEventListener("contextmenu", e => e.preventDefault());
@@ -201,20 +220,18 @@ function bindPress(el, id) {
 
 function toggle(id) {
   if (selected.has(id)) selected.delete(id); else selected.add(id);
-  cells.get(id)?.classList.toggle("sel", selected.has(id));
   updateBar();
 }
 function toggleDay(day) {
   const ids = items.filter(i => i.date === day).map(i => i.id);
   const all = ids.every(id => selected.has(id));
-  ids.forEach(id => { all ? selected.delete(id) : selected.add(id); cells.get(id)?.classList.toggle("sel", !all); });
+  ids.forEach(id => { all ? selected.delete(id) : selected.add(id); });
   updateBar();
 }
-function clearSel() {
-  selected.forEach(id => cells.get(id)?.classList.remove("sel"));
-  selected.clear(); updateBar();
-}
+function clearSel() { selected.clear(); updateBar(); }
 function updateBar() {
+  // Vinkjes altijd opnieuw afleiden uit de selectie, zodat scherm en teller nooit uiteenlopen
+  document.querySelectorAll(".cell").forEach(c => c.classList.toggle("sel", selected.has(c.dataset.id)));
   document.body.classList.toggle("selecting", selected.size > 0);
   $("#count").textContent = selected.size + " gekozen";
 }

@@ -12,6 +12,7 @@ import ipaddress
 import logging
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -296,9 +297,18 @@ def accounts():
 
 
 @app.get("/api/assets")
-def assets(account: int, page: int = 1):
+def assets(account: int, before: str = "", page: int = 1):
+    """Foto's, nieuwste eerst. Pagineren met een tijdcursor (before) in plaats van alleen
+    paginanummers, zodat nieuwe uploads of net verwijderde foto's de lijst niet laten verschuiven.
+    before is inclusief (+1 ms); dubbele foto's filtert de frontend eruit."""
     key = acct(account)["key"]
     body = {"page": page, "size": PAGE_SIZE, "order": "desc", "visibility": "timeline"}
+    if before:
+        try:
+            t = datetime.fromisoformat(before.replace("Z", "+00:00")) + timedelta(milliseconds=1)
+            body["takenBefore"] = t.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        except ValueError:
+            raise HTTPException(400, "ongeldige cursor")
     try:
         res = api(key, "POST", "/search/metadata", json=body).json()["assets"]
     except requests.HTTPError as e:
@@ -306,14 +316,16 @@ def assets(account: int, page: int = 1):
             raise
         body.pop("visibility")  # oudere Immich-versies kennen dit veld niet
         res = api(key, "POST", "/search/metadata", json=body).json()["assets"]
+    raw = res["items"]
     items = [{
         "id": a["id"],
         "video": a.get("type") == "VIDEO",
         "date": (a.get("localDateTime") or a.get("fileCreatedAt") or "")[:10],
         "name": a.get("originalFileName"),
         "duration": a.get("duration"),
-    } for a in res["items"] if not a.get("isTrashed") and not a.get("isArchived", False)]
-    return {"items": items, "next": int(res["nextPage"]) if res.get("nextPage") else None}
+    } for a in raw if not a.get("isTrashed") and not a.get("isArchived", False)]
+    cursor = next((a.get("fileCreatedAt") for a in reversed(raw) if a.get("fileCreatedAt")), None)
+    return {"items": items, "cursor": cursor, "hasMore": bool(res.get("nextPage"))}
 
 
 @app.get("/api/thumb/{account}/{asset_id}")
