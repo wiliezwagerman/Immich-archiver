@@ -212,9 +212,14 @@ def download(key, asset_id, dest, checksum):
              headers={"Accept": "application/octet-stream"}) as r, open(tmp, "wb") as f:
         for chunk in r.iter_content(1024 * 1024):
             f.write(chunk)
-    if checksum and sha1_b64(tmp) != checksum:
-        tmp.unlink(missing_ok=True)
-        raise ValueError("checksum klopt niet")
+    if checksum:
+        actual = sha1_b64(tmp)
+        if actual != checksum:
+            tmp.unlink(missing_ok=True)
+            raise ValueError(f"checksum klopt niet (Immich {checksum}, bestand {actual})")
+        log.info("Checksum OK: %s (SHA-1 %s)", dest.name, actual)
+    else:
+        log.warning("Geen checksum van Immich voor %s, niet gecontroleerd", dest.name)
     os.replace(tmp, dest)
 
 
@@ -232,7 +237,7 @@ def copy_to_archive(key, asset_id):
         download(key, asset_id, dest, asset.get("checksum"))
         log.info("Gekopieerd: %s", dest)
     else:
-        log.info("Staat al in archief: %s", name)
+        log.info("Staat al in archief met dezelfde checksum: %s", name)
     live_id = asset.get("livePhotoVideoId")
     if live_id:  # videodeel van een live photo ernaast zetten
         live = api(key, "GET", f"/assets/{live_id}").json()
