@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<meta name="apple-mobile-web-app-title" content="Sorteren">
+<title>Foto's sorteren</title>
+<style>
+  :root { --bg:#111; --fg:#eee; --muted:#999; --accent:#4c8dff; --danger:#ff5a5a; --ok:#3ecf8e; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; background:var(--bg); color:var(--fg);
+    font:15px/1.4 -apple-system,system-ui,Segoe UI,Roboto,sans-serif; }
+  header { position:sticky; top:0; z-index:10; background:rgba(17,17,17,.95);
+    padding:calc(env(safe-area-inset-top) + 8px) 12px 8px; display:flex; gap:8px; align-items:center; }
+  header h1 { font-size:17px; margin:0 auto 0 0; }
+  .tabs { display:flex; gap:6px; }
+  .tab { border:1px solid #333; background:#1c1c1c; color:var(--fg); border-radius:18px; padding:6px 12px; font-size:14px; }
+  .tab.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+  #banner { display:none; background:#5a4500; color:#ffd666; padding:6px 12px; font-size:13px; }
+  .day { padding:14px 6px 6px; display:flex; justify-content:space-between; align-items:center; }
+  .day h2 { font-size:14px; margin:0; color:var(--muted); font-weight:600; }
+  .day button { background:none; border:0; color:var(--accent); font-size:13px; display:none; }
+  body.selecting .day button { display:block; }
+  .grid { display:grid; grid-template-columns:repeat(4,1fr); gap:2px; }
+  @media (min-width:700px) { .grid { grid-template-columns:repeat(7,1fr); } }
+  .cell { position:relative; aspect-ratio:1; background:#222; overflow:hidden; user-select:none; -webkit-user-select:none; }
+  .cell img { width:100%; height:100%; object-fit:cover; display:block; transition:transform .12s; pointer-events:none; }
+  .cell .vid { position:absolute; right:4px; bottom:3px; font-size:11px; text-shadow:0 0 3px #000; }
+  .cell .check { position:absolute; left:5px; top:5px; width:22px; height:22px; border-radius:50%;
+    border:2px solid #fff; display:none; box-shadow:0 0 3px #000; }
+  body.selecting .cell .check { display:block; }
+  .cell.sel img { transform:scale(.86); border-radius:6px; }
+  .cell.sel .check { background:var(--accent); }
+  .cell.sel .check::after { content:"✓"; color:#fff; font-size:14px; position:absolute; left:4px; top:0; }
+  .cell.busy { opacity:.35; }
+  #bar { position:fixed; left:0; right:0; bottom:0; z-index:20; display:none; gap:8px; align-items:center;
+    background:#1c1c1c; border-top:1px solid #333; padding:10px 12px calc(env(safe-area-inset-bottom) + 10px); }
+  body.selecting #bar { display:flex; }
+  #count { margin-right:auto; font-weight:600; }
+  .btn { border:0; border-radius:10px; padding:10px 14px; font-size:15px; font-weight:600; color:#fff; background:#333; }
+  .btn.arch { background:var(--accent); } .btn.del { background:var(--danger); }
+  .btn:disabled { opacity:.4; }
+  #more { text-align:center; color:var(--muted); padding:24px; }
+  body.selecting #more { padding-bottom:100px; }
+  /* viewer */
+  #viewer { position:fixed; inset:0; z-index:30; background:#000; display:none; flex-direction:column; }
+  #viewer.open { display:flex; }
+  #vtop { display:flex; align-items:center; gap:8px; padding:calc(env(safe-area-inset-top) + 8px) 12px 8px; }
+  #vtop span { margin-right:auto; font-size:13px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #vclose { background:none; border:0; color:#fff; font-size:26px; line-height:1; }
+  #vmedia { flex:1; display:flex; align-items:center; justify-content:center; min-height:0; touch-action:pan-y; }
+  #vmedia img, #vmedia video { max-width:100%; max-height:100%; object-fit:contain; }
+  #vbar { display:flex; gap:8px; justify-content:center; padding:10px 12px calc(env(safe-area-inset-bottom) + 12px); }
+  .nav { background:#222; }
+  #toast { position:fixed; left:50%; transform:translateX(-50%); bottom:90px; z-index:40; background:#333; color:#fff;
+    padding:10px 16px; border-radius:20px; font-size:14px; display:none; max-width:90%; text-align:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Sorteren</h1>
+  <div class="tabs" id="tabs"></div>
+</header>
+<div id="banner">Testmodus: er wordt niets gekopieerd of verwijderd.</div>
+<main id="list"></main>
+<div id="more">Laden…</div>
+
+<div id="bar">
+  <button class="btn" id="cancel">✕</button>
+  <span id="count">0</span>
+  <button class="btn del" id="bDel">Verwijderen</button>
+  <button class="btn arch" id="bArch">Archiveren</button>
+</div>
+
+<div id="viewer">
+  <div id="vtop"><span id="vname"></span><button id="vclose">✕</button></div>
+  <div id="vmedia"></div>
+  <div id="vbar">
+    <button class="btn nav" id="vprev">‹</button>
+    <button class="btn del" id="vDel">Verwijderen</button>
+    <button class="btn arch" id="vArch">Archiveren</button>
+    <button class="btn nav" id="vnext">›</button>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+let account = +(localStorage.getItem("account") || 0);
+let items = [], nextPage = 1, loading = false, gen = 0;
+const selected = new Set();
+const cells = new Map();
+let viewIdx = -1;
+
+function toast(msg, ms = 2500) {
+  const t = $("#toast"); t.textContent = msg; t.style.display = "block";
+  clearTimeout(t._h); if (ms) t._h = setTimeout(() => t.style.display = "none", ms);
+}
+function fmtDay(d) {
+  if (!d) return "Onbekende datum";
+  return new Date(d + "T12:00").toLocaleDateString("nl-NL", { weekday:"short", day:"numeric", month:"long", year:"numeric" });
+}
+function fmtDur(s) { return s ? s.split(".")[0].replace(/^0:0?|^00:0?/, "") : ""; }
+
+async function init() {
+  try { const c = await (await fetch("/api/config")).json(); if (c.dryRun) $("#banner").style.display = "block"; } catch {}
+  const accs = await (await fetch("/api/accounts")).json();
+  if (account >= accs.length) account = 0;
+  $("#tabs").innerHTML = "";
+  accs.forEach(a => {
+    const b = document.createElement("button");
+    b.className = "tab" + (a.id === account ? " active" : ""); b.textContent = a.name;
+    b.onclick = () => { account = a.id; localStorage.setItem("account", a.id);
+      document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === b)); reset(); };
+    $("#tabs").appendChild(b);
+  });
+  reset();
+}
+
+function reset() {
+  gen++; loading = false; items = []; nextPage = 1; cells.clear(); clearSel();
+  $("#list").innerHTML = ""; lastDay = null; loadMore();
+}
+
+let lastDay = null, lastGrid = null;
+async function loadMore() {
+  if (loading || !nextPage) return;
+  loading = true; const g = gen;
+  $("#more").textContent = "Laden…";
+  try {
+    const r = await fetch(`/api/assets?account=${account}&page=${nextPage}`);
+    if (!r.ok) throw new Error(r.status);
+    const data = await r.json();
+    if (g !== gen) return;
+    data.items.forEach(addItem);
+    nextPage = data.next;
+    $("#more").textContent = nextPage ? "" : (items.length ? "Einde" : "Geen foto's");
+  } catch (e) { $("#more").textContent = "Laden mislukt, scroll om opnieuw te proberen"; }
+  finally { if (g === gen) loading = false; }
+  if (g === gen && nextPage && document.body.scrollHeight < innerHeight * 2) loadMore();
+}
+
+function addItem(it) {
+  items.push(it);
+  if (it.date !== lastDay) {
+    lastDay = it.date;
+    const h = document.createElement("div"); h.className = "day";
+    h.innerHTML = `<h2>${fmtDay(it.date)}</h2><button>Selecteer dag</button>`;
+    const day = it.date;
+    h.querySelector("button").onclick = () => toggleDay(day);
+    lastGrid = document.createElement("div"); lastGrid.className = "grid";
+    $("#list").append(h, lastGrid);
+  }
+  const c = document.createElement("div"); c.className = "cell";
+  c.innerHTML = `<img loading="lazy" src="/api/thumb/${account}/${it.id}" alt=""><span class="check"></span>` +
+    (it.video ? `<span class="vid">▶ ${fmtDur(it.duration)}</span>` : "");
+  bindPress(c, it.id);
+  cells.set(it.id, c); lastGrid.appendChild(c);
+}
+
+function bindPress(el, id) {
+  let timer = null, long = false, sx = 0, sy = 0;
+  el.addEventListener("pointerdown", e => {
+    long = false; sx = e.clientX; sy = e.clientY;
+    timer = setTimeout(() => { long = true; navigator.vibrate?.(20); toggle(id); }, 450);
+  });
+  el.addEventListener("pointermove", e => {
+    if (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10) clearTimeout(timer);
+  });
+  ["pointerup","pointercancel","pointerleave"].forEach(ev => el.addEventListener(ev, () => clearTimeout(timer)));
+  el.addEventListener("click", () => {
+    if (long) return;
+    if (selected.size) toggle(id); else openViewer(items.findIndex(i => i.id === id));
+  });
+  el.addEventListener("contextmenu", e => e.preventDefault());
+}
+
+function toggle(id) {
+  if (selected.has(id)) selected.delete(id); else selected.add(id);
+  cells.get(id)?.classList.toggle("sel", selected.has(id));
+  updateBar();
+}
+function toggleDay(day) {
+  const ids = items.filter(i => i.date === day).map(i => i.id);
+  const all = ids.every(id => selected.has(id));
+  ids.forEach(id => { all ? selected.delete(id) : selected.add(id); cells.get(id)?.classList.toggle("sel", !all); });
+  updateBar();
+}
+function clearSel() {
+  selected.forEach(id => cells.get(id)?.classList.remove("sel"));
+  selected.clear(); updateBar();
+}
+function updateBar() {
+  document.body.classList.toggle("selecting", selected.size > 0);
+  $("#count").textContent = selected.size + " gekozen";
+}
+
+function removeItems(ids) {
+  ids.forEach(id => {
+    const c = cells.get(id); if (!c) return;
+    const grid = c.parentElement; c.remove(); cells.delete(id); selected.delete(id);
+    if (!grid.children.length) { grid.previousElementSibling?.remove(); grid.remove(); }
+  });
+  items = items.filter(i => !ids.includes(i.id));
+  updateBar();
+}
+
+async function act(kind, ids) {
+  if (!ids.length) return [];
+  if (kind === "delete" && !confirm(`${ids.length} item(s) naar de prullenbak verplaatsen?`)) return null;
+  const chunk = kind === "archive" ? 5 : 100;
+  const label = kind === "archive" ? "Archiveren" : "Verwijderen";
+  const done = [], failed = [];
+  ids.forEach(id => cells.get(id)?.classList.add("busy"));
+  setButtons(false);
+  for (let i = 0; i < ids.length; i += chunk) {
+    const part = ids.slice(i, i + chunk);
+    toast(`${label}… ${Math.min(i + chunk, ids.length)}/${ids.length}`, 0);
+    try {
+      const r = await fetch(`/api/${kind}`, { method:"POST", headers:{ "Content-Type":"application/json" },
+        body: JSON.stringify({ account, ids: part }) });
+      if (!r.ok) throw new Error(r.status);
+      const res = await r.json(); done.push(...res.done); failed.push(...res.failed);
+    } catch (e) { failed.push(...part); }
+  }
+  failed.forEach(id => cells.get(id)?.classList.remove("busy"));
+  removeItems(done);
+  setButtons(true);
+  toast(failed.length ? `${done.length} gelukt, ${failed.length} mislukt` :
+        `${done.length} item(s) ${kind === "archive" ? "gearchiveerd" : "verwijderd"}`);
+  return done;
+}
+function setButtons(on) { ["#bArch","#bDel","#vArch","#vDel"].forEach(s => $(s).disabled = !on); }
+
+$("#cancel").onclick = clearSel;
+$("#bArch").onclick = () => act("archive", [...selected]);
+$("#bDel").onclick = () => act("delete", [...selected]);
+
+// ---------- viewer ----------
+function openViewer(i) {
+  if (i < 0 || i >= items.length) return;
+  if (viewIdx < 0) history.pushState({ viewer:1 }, "");  // terugknop sluit de viewer
+  viewIdx = i; const it = items[i];
+  $("#viewer").classList.add("open");
+  $("#vname").textContent = `${it.name || ""} · ${fmtDay(it.date)}`;
+  const m = $("#vmedia"); m.innerHTML = "";
+  if (it.video) {
+    const v = document.createElement("video");
+    v.src = `/api/video/${account}/${it.id}`; v.controls = true; v.autoplay = true; v.playsInline = true;
+    v.poster = `/api/preview/${account}/${it.id}`; m.appendChild(v);
+  } else {
+    const img = document.createElement("img"); img.src = `/api/preview/${account}/${it.id}`; m.appendChild(img);
+  }
+  if (i > items.length - 20) loadMore();
+}
+function closeViewer() { $("#viewer").classList.remove("open"); $("#vmedia").innerHTML = ""; viewIdx = -1; }
+async function viewerAct(kind) {
+  const it = items[viewIdx]; if (!it) return;
+  const idx = viewIdx;
+  const done = await act(kind, [it.id]);
+  if (done && done.length) { items.length ? openViewer(Math.min(idx, items.length - 1)) : history.back(); }
+}
+$("#vclose").onclick = () => history.back();
+$("#vprev").onclick = () => openViewer(viewIdx - 1);
+$("#vnext").onclick = () => openViewer(viewIdx + 1);
+$("#vArch").onclick = () => viewerAct("archive");
+$("#vDel").onclick = () => viewerAct("delete");
+let tx = 0;
+$("#vmedia").addEventListener("touchstart", e => tx = e.touches[0].clientX, { passive:true });
+$("#vmedia").addEventListener("touchend", e => {
+  const dx = e.changedTouches[0].clientX - tx;
+  if (Math.abs(dx) > 60) openViewer(viewIdx + (dx < 0 ? 1 : -1));
+});
+document.addEventListener("keydown", e => {
+  if (viewIdx < 0) return;
+  if (e.key === "Escape") history.back();
+  if (e.key === "ArrowRight") openViewer(viewIdx + 1);
+  if (e.key === "ArrowLeft") openViewer(viewIdx - 1);
+});
+window.addEventListener("popstate", () => { if (viewIdx >= 0) closeViewer(); });
+
+init().then(() => new IntersectionObserver(es => { if (es[0].isIntersecting) loadMore(); },
+  { rootMargin:"800px" }).observe($("#more")));
+</script>
+</body>
+</html>
