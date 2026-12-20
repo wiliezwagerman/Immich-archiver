@@ -151,8 +151,16 @@ async def upstream_http_error(request: Request, exc: requests.HTTPError):
     if status == 404:
         log.debug("Immich 404 voor %s", request.url.path)
         return JSONResponse({"detail": "niet gevonden"}, status_code=404)
-    log.warning("Immich gaf %s voor %s", status, request.url.path)
-    return JSONResponse({"detail": f"Immich gaf {status}"}, status_code=502)
+    detail = ""
+    if exc.response is not None:
+        try:
+            msg = exc.response.json().get("message", "")
+            detail = "; ".join(msg) if isinstance(msg, list) else str(msg)
+        except ValueError:
+            detail = exc.response.text
+    detail = detail.strip()[:300]
+    log.warning("Immich gaf %s voor %s: %s", status, request.url.path, detail or "(geen melding)")
+    return JSONResponse({"detail": f"Immich gaf {status}" + (f": {detail}" if detail else "")}, status_code=502)
 
 
 @app.exception_handler(requests.RequestException)
@@ -296,6 +304,20 @@ def accounts():
     return [{"id": i, "name": a["name"]} for i, a in enumerate(ACCOUNTS)]
 
 
+_my_ids = {}
+
+
+def my_id(account):
+    """Gebruikers-id van het account, om gedeelde foto's van partners eruit te filteren."""
+    if account not in _my_ids:
+        try:
+            _my_ids[account] = api(acct(account)["key"], "GET", "/users/me", timeout=15).json()["id"]
+        except requests.RequestException as e:
+            log.warning("Eigen gebruikers-id ophalen mislukt (recht user.read?): %s", e)
+            return None
+    return _my_ids[account]
+
+
 @app.get("/api/assets")
 def assets(account: int, before: str = "", page: int = 1):
     """Foto's, nieuwste eerst. Pagineren met een tijdcursor (before) in plaats van alleen
@@ -306,24 +328,27 @@ def assets(account: int, before: str = "", page: int = 1):
     if before:
         try:
             t = datetime.fromisoformat(before.replace("Z", "+00:00")) + timedelta(milliseconds=1)
-            body["takenBefore"] = t.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            body["takenBefore"] = t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + \
+                f"{t.microsecond // 1000:03d}Z"  # bijv. 2026-11-16T10:00:00.001Z
         except ValueError:
             raise HTTPException(400, "ongeldige cursor")
     try:
         res = api(key, "POST", "/search/metadata", json=body).json()["assets"]
     except requests.HTTPError as e:
-        if e.response is None or e.response.status_code != 400:
+        if e.response is None or e.response.status_code != 400 or "visibility" not in e.response.text:
             raise
         body.pop("visibility")  # oudere Immich-versies kennen dit veld niet
         res = api(key, "POST", "/search/metadata", json=body).json()["assets"]
     raw = res["items"]
+    me = my_id(account)
     items = [{
         "id": a["id"],
         "video": a.get("type") == "VIDEO",
         "date": (a.get("localDateTime") or a.get("fileCreatedAt") or "")[:10],
         "name": a.get("originalFileName"),
         "duration": a.get("duration"),
-    } for a in raw if not a.get("isTrashed") and not a.get("isArchived", False)]
+    } for a in raw if not a.get("isTrashed") and not a.get("isArchived", False)
+        and (me is None or a.get("ownerId") in (None, me))]  # geen foto's van partners
     cursor = next((a.get("fileCreatedAt") for a in reversed(raw) if a.get("fileCreatedAt")), None)
     return {"items": items, "cursor": cursor, "hasMore": bool(res.get("nextPage"))}
 

@@ -60,7 +60,7 @@ De app gebruikt alleen deze endpoints, dus deze set zou moeten volstaan (nog nie
 
 | Key | Rechten |
 |---|---|
-| Telefoonaccounts | `asset.read` (zoeken, details), `asset.view` (thumbnails, video), `asset.download` (origineel), `asset.delete` (prullenbak) |
+| Telefoonaccounts | `user.read` (eigen id, om gedeelde partnerfoto's te filteren), `asset.read` (zoeken, details), `asset.view` (thumbnails, video), `asset.download` (origineel), `asset.delete` (prullenbak) |
 | Admin (optioneel) | `library.update` of het recht voor het scannen van bibliotheken, voor de scan na archiveren |
 
 Werkt iets niet met de minimale set, dan zie je in de log `Immich gaf 403 voor ...`.

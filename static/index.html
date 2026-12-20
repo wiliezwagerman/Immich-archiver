@@ -152,7 +152,10 @@ async function loadMore() {
   $("#more").textContent = "Laden…";
   try {
     const r = await fetch(`/api/assets?account=${account}&before=${encodeURIComponent(cursor)}&page=${subPage}`);
-    if (!r.ok) throw new Error(r.status);
+    if (!r.ok) {
+      let d = ""; try { d = (await r.json()).detail || ""; } catch {}
+      throw new Error(d || `fout ${r.status}`);
+    }
     const data = await r.json();
     if (g !== gen) return;
     data.items.forEach(it => { if (!cells.has(it.id)) addItem(it); });  // geen dubbele foto's
@@ -161,7 +164,7 @@ async function loadMore() {
     if (data.cursor && data.cursor !== cursor) { cursor = data.cursor; subPage = 1; } else subPage++;
     hasMore = data.hasMore;
     $("#more").textContent = hasMore ? "" : (items.length ? "Einde" : "Geen foto's");
-  } catch (e) { $("#more").textContent = "Laden mislukt, scroll om opnieuw te proberen"; }
+  } catch (e) { $("#more").textContent = `Laden mislukt (${e.message}), scroll om opnieuw te proberen`; }
   finally { if (g === gen) loading = false; }
   if (g === gen && hasMore && document.body.scrollHeight < innerHeight * 2) loadMore();
 }
