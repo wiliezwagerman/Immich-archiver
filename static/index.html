@@ -151,7 +151,14 @@ async function loadMore() {
   loading = true; const g = gen;
   $("#more").textContent = "Laden…";
   try {
-    const r = await fetch(`/api/assets?account=${account}&before=${encodeURIComponent(cursor)}&page=${subPage}`);
+    // Time-out, zodat "Laden…" nooit blijft hangen
+    const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 45000);
+    let r;
+    try {
+      r = await fetch(`/api/assets?account=${account}&before=${encodeURIComponent(cursor)}&page=${subPage}`,
+                      { signal: ctrl.signal, cache: "no-store" });
+    } catch (e) { throw new Error(e.name === "AbortError" ? "geen antwoord binnen 45 s" : "geen verbinding"); }
+    finally { clearTimeout(to); }
     if (!r.ok) {
       let d = ""; try { d = (await r.json()).detail || ""; } catch {}
       throw new Error(d || `fout ${r.status}`);
@@ -166,12 +173,14 @@ async function loadMore() {
     $("#more").textContent = hasMore ? "" : (items.length ? "Einde" : "Geen foto's");
   } catch (e) { $("#more").textContent = `Laden mislukt (${e.message}), scroll om opnieuw te proberen`; }
   finally { if (g === gen) loading = false; }
-  if (g === gen && hasMore && document.body.scrollHeight < innerHeight * 2) loadMore();
+  // Nog steeds (bijna) onderaan, bijvoorbeeld omdat er weinig nieuwe foto's bijkwamen? Dan verder laden.
+  if (g === gen && hasMore && !$("#more").textContent.startsWith("Laden mislukt") &&
+      $("#more").getBoundingClientRect().top < innerHeight + 800) setTimeout(loadMore, 50);
 }
 
 function addItem(it) {
   items.push(it);
-  if (it.date !== lastDay) {
+  if (it.date !== lastDay || !lastGrid?.isConnected) {  // ook als de laatste dag net leeg is gemaakt
     lastDay = it.date;
     const h = document.createElement("div"); h.className = "day";
     h.innerHTML = `<h2>${fmtDay(it.date)}</h2><button>Selecteer dag</button>`;

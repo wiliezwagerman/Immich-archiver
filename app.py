@@ -324,6 +324,7 @@ def assets(account: int, before: str = "", page: int = 1):
     paginanummers, zodat nieuwe uploads of net verwijderde foto's de lijst niet laten verschuiven.
     before is inclusief (+1 ms); dubbele foto's filtert de frontend eruit."""
     key = acct(account)["key"]
+    started = time.time()
     body = {"page": page, "size": PAGE_SIZE, "order": "desc", "visibility": "timeline"}
     if before:
         try:
@@ -350,6 +351,9 @@ def assets(account: int, before: str = "", page: int = 1):
     } for a in raw if not a.get("isTrashed") and not a.get("isArchived", False)
         and (me is None or a.get("ownerId") in (None, me))]  # geen foto's van partners
     cursor = next((a.get("fileCreatedAt") for a in reversed(raw) if a.get("fileCreatedAt")), None)
+    log.info("Laden %s: vanaf %s pagina %d -> %d van Immich, %d getoond, volgende cursor %s, %s, %.1f s",
+             acct(account)["name"], body.get("takenBefore", "begin"), page, len(raw), len(items), cursor,
+             "meer" if res.get("nextPage") else "einde", time.time() - started)
     return {"items": items, "cursor": cursor, "hasMore": bool(res.get("nextPage"))}
 
 
