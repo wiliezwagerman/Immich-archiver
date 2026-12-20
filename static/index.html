@@ -111,7 +111,11 @@ function fmtDay(d) {
   if (!d) return "Onbekende datum";
   return new Date(d + "T12:00").toLocaleDateString("nl-NL", { weekday:"short", day:"numeric", month:"long", year:"numeric" });
 }
-function fmtDur(s) { return s ? s.split(".")[0].replace(/^0:0?|^00:0?/, "") : ""; }
+function fmtDur(sec) {  // seconden -> "0:12" of "1:02:03"
+  if (typeof sec !== "number" || !isFinite(sec)) return "";
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = String(sec % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
 
 // Bij een verlopen of ontbrekende login terug naar het loginscherm
 const _fetch = window.fetch.bind(window);
@@ -165,11 +169,15 @@ async function loadMore() {
     }
     const data = await r.json();
     if (g !== gen) return;
-    data.items.forEach(it => { if (!cells.has(it.id)) addItem(it); });  // geen dubbele foto's
-    // Nieuwe cursor: verder vanaf de oudste foto van deze pagina. Zelfde cursor (veel foto's
-    // met precies hetzelfde tijdstip): volgende pagina binnen die cursor.
+    // Eerst de cursor bijwerken, zodat een probleem met één foto het verder laden nooit tegenhoudt.
+    // Nieuwe cursor: verder vanaf de oudste foto van deze pagina. Zelfde cursor (veel foto's met
+    // precies hetzelfde tijdstip): volgende pagina binnen die cursor.
     if (data.cursor && data.cursor !== cursor) { cursor = data.cursor; subPage = 1; } else subPage++;
-    hasMore = data.hasMore;
+    hasMore = data.hasMore && !!data.cursor;
+    data.items.forEach(it => {
+      if (cells.has(it.id)) return;  // geen dubbele foto's
+      try { addItem(it); } catch (e) { console.error("Foto overgeslagen", it, e); }
+    });
     $("#more").textContent = hasMore ? "" : (items.length ? "Einde" : "Geen foto's");
   } catch (e) { $("#more").textContent = `Laden mislukt (${e.message}), scroll om opnieuw te proberen`; }
   finally { if (g === gen) loading = false; }

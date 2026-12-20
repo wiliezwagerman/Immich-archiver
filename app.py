@@ -304,6 +304,19 @@ def accounts():
     return [{"id": i, "name": a["name"]} for i, a in enumerate(ACCOUNTS)]
 
 
+def duration_seconds(d):
+    """Duur in seconden. Immich v3+ geeft milliseconden (getal), oudere versies "H:MM:SS.ffffff"."""
+    if d is None or d == "":
+        return None
+    if isinstance(d, (int, float)):
+        return round(d / 1000)
+    try:
+        h, m, sec = str(d).split(":")
+        return round(int(h) * 3600 + int(m) * 60 + float(sec))
+    except ValueError:
+        return None
+
+
 _my_ids = {}
 
 
@@ -347,7 +360,7 @@ def assets(account: int, before: str = "", page: int = 1):
         "video": a.get("type") == "VIDEO",
         "date": (a.get("localDateTime") or a.get("fileCreatedAt") or "")[:10],
         "name": a.get("originalFileName"),
-        "duration": a.get("duration"),
+        "duration": duration_seconds(a.get("duration")),
     } for a in raw if not a.get("isTrashed") and not a.get("isArchived", False)
         and (me is None or a.get("ownerId") in (None, me))]  # geen foto's van partners
     cursor = next((a.get("fileCreatedAt") for a in reversed(raw) if a.get("fileCreatedAt")), None)
