@@ -323,11 +323,15 @@ _my_ids = {}
 def my_id(account):
     """Gebruikers-id van het account, om gedeelde foto's van partners eruit te filteren."""
     if account not in _my_ids:
+        name = acct(account)["name"]
         try:
             _my_ids[account] = api(acct(account)["key"], "GET", "/users/me", timeout=15).json()["id"]
-        except requests.RequestException as e:
-            log.warning("Eigen gebruikers-id ophalen mislukt (recht user.read?): %s", e)
-            return None
+        except requests.HTTPError as e:
+            status = e.response.status_code if e.response is not None else 0
+            log.warning("%s: eigen gebruikers-id ophalen mislukt (Immich %s). Geef de API-key het recht user.read.",
+                        name, status)
+            # Liever niets tonen dan foto's van anderen die je dan per ongeluk archiveert
+            raise HTTPException(502, f"API-key van {name} mist het recht user.read (Immich {status})")
     return _my_ids[account]
 
 
@@ -362,7 +366,7 @@ def assets(account: int, before: str = "", page: int = 1):
         "name": a.get("originalFileName"),
         "duration": duration_seconds(a.get("duration")),
     } for a in raw if not a.get("isTrashed") and not a.get("isArchived", False)
-        and (me is None or a.get("ownerId") in (None, me))]  # geen foto's van partners
+        and a.get("ownerId") == me]  # alleen eigen foto's, geen gedeelde van partners
     cursor = next((a.get("fileCreatedAt") for a in reversed(raw) if a.get("fileCreatedAt")), None)
     log.info("Laden %s: vanaf %s pagina %d -> %d van Immich, %d getoond, volgende cursor %s, %s, %.1f s",
              acct(account)["name"], body.get("takenBefore", "begin"), page, len(raw), len(items), cursor,
