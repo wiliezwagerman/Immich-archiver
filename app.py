@@ -335,21 +335,12 @@ def my_id(account):
     return _my_ids[account]
 
 
-@app.get("/api/assets")
-def assets(account: int, before: str = "", page: int = 1):
-    """Foto's, nieuwste eerst. Pagineren met een tijdcursor (before) in plaats van alleen
-    paginanummers, zodat nieuwe uploads of net verwijderde foto's de lijst niet laten verschuiven.
-    before is inclusief (+1 ms); dubbele foto's filtert de frontend eruit."""
+def fetch_page(account, before, page):
+    """Eén pagina van één account (nieuwste eerst), vanaf de tijdcursor before (inclusief, +1 ms)."""
     key = acct(account)["key"]
-    started = time.time()
     body = {"page": page, "size": PAGE_SIZE, "order": "desc", "visibility": "timeline"}
     if before:
-        try:
-            t = datetime.fromisoformat(before.replace("Z", "+00:00")) + timedelta(milliseconds=1)
-            body["takenBefore"] = t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + \
-                f"{t.microsecond // 1000:03d}Z"  # bijv. 2026-11-16T10:00:00.001Z
-        except ValueError:
-            raise HTTPException(400, "ongeldige cursor")
+        body["takenBefore"] = before
     try:
         res = api(key, "POST", "/search/metadata", json=body).json()["assets"]
     except requests.HTTPError as e:
@@ -357,21 +348,62 @@ def assets(account: int, before: str = "", page: int = 1):
             raise
         body.pop("visibility")  # oudere Immich-versies kennen dit veld niet
         res = api(key, "POST", "/search/metadata", json=body).json()["assets"]
-    raw = res["items"]
-    me = my_id(account)
+    return res["items"], bool(res.get("nextPage"))
+
+
+@app.get("/api/assets")
+def assets(accounts: str = "", account: int | None = None, before: str = "", page: int = 1):
+    """Foto's van één of meer accounts samen in één tijdlijn, nieuwste eerst.
+
+    Pagineren met een tijdcursor (before) in plaats van alleen paginanummers, zodat nieuwe uploads
+    of net verwijderde foto's de lijst niet laten verschuiven; dubbele foto's filtert de frontend.
+    Bij meerdere accounts haalt de server van elk account een pagina op en voegt die samen. Alleen
+    foto's tot het punt waarop álle accounts volledig zijn opgehaald gaan mee; de rest komt bij de
+    volgende aanvraag, zodat er nooit een gat in de tijdlijn valt."""
+    ids = [int(x) for x in accounts.split(",") if x.strip().isdigit()] if accounts else []
+    if account is not None and not ids:
+        ids = [account]
+    ids = sorted(set(ids)) or [0]
+    for i in ids:
+        acct(i)
+    started = time.time()
+    taken_before = ""
+    if before:
+        try:
+            t = datetime.fromisoformat(before.replace("Z", "+00:00")) + timedelta(milliseconds=1)
+            taken_before = t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + \
+                f"{t.microsecond // 1000:03d}Z"  # bijv. 2026-11-16T10:00:00.001Z
+        except ValueError:
+            raise HTTPException(400, "ongeldige cursor")
+
+    merged, cutoff, more = [], "", False
+    for i in ids:
+        me = my_id(i)
+        raw, has_more = fetch_page(i, taken_before, page)
+        for a in raw:
+            merged.append((a.get("fileCreatedAt") or "", i, me, a))
+        if has_more and raw:
+            more = True
+            last = raw[-1].get("fileCreatedAt") or ""
+            cutoff = max(cutoff, last)  # tot hier zijn álle accounts compleet
+    merged.sort(key=lambda m: m[0], reverse=True)
+    if more:
+        merged = [m for m in merged if m[0] >= cutoff]
+
     items = [{
         "id": a["id"],
+        "acc": i,
         "video": a.get("type") == "VIDEO",
         "date": (a.get("localDateTime") or a.get("fileCreatedAt") or "")[:10],
         "name": a.get("originalFileName"),
         "duration": duration_seconds(a.get("duration")),
-    } for a in raw if not a.get("isTrashed") and not a.get("isArchived", False)
+    } for _, i, me, a in merged if not a.get("isTrashed") and not a.get("isArchived", False)
         and a.get("ownerId") == me]  # alleen eigen foto's, geen gedeelde van partners
-    cursor = next((a.get("fileCreatedAt") for a in reversed(raw) if a.get("fileCreatedAt")), None)
+    cursor = next((m[0] for m in reversed(merged) if m[0]), None)
     log.info("Laden %s: vanaf %s pagina %d -> %d van Immich, %d getoond, volgende cursor %s, %s, %.1f s",
-             acct(account)["name"], body.get("takenBefore", "begin"), page, len(raw), len(items), cursor,
-             "meer" if res.get("nextPage") else "einde", time.time() - started)
-    return {"items": items, "cursor": cursor, "hasMore": bool(res.get("nextPage"))}
+             "+".join(acct(i)["name"] for i in ids), taken_before or "begin", page, len(merged), len(items),
+             cursor, "meer" if more else "einde", time.time() - started)
+    return {"items": items, "cursor": cursor, "hasMore": more}
 
 
 @app.get("/api/thumb/{account}/{asset_id}")

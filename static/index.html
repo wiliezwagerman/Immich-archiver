@@ -38,6 +38,9 @@
   .cell.sel .check { background:var(--accent); }
   .cell.sel .check::after { content:"✓"; color:#fff; font-size:14px; position:absolute; left:4px; top:0; }
   .cell.busy { opacity:.35; }
+  .cell .who { position:absolute; right:4px; top:4px; min-width:18px; height:18px; padding:0 4px; border-radius:9px;
+    font-size:11px; font-weight:700; line-height:18px; text-align:center; color:#fff; box-shadow:0 0 3px #000; }
+  .tabs { flex-wrap:wrap; justify-content:flex-end; }
   #bar { position:fixed; left:0; right:0; bottom:0; z-index:20; display:none; gap:8px; align-items:center;
     background:#1c1c1c; border-top:1px solid #333; padding:10px 12px calc(env(safe-area-inset-bottom) + 10px); }
   body.selecting #bar { display:flex; }
@@ -97,7 +100,12 @@
 
 <script>
 const $ = s => document.querySelector(s);
-let account = +(localStorage.getItem("account") || 0);
+// Gekozen accounts: één of meer, hun foto's komen samen in één tijdlijn
+let accSel = new Set();
+try { accSel = new Set(JSON.parse(localStorage.getItem("accounts") || "[]")); } catch {}
+let accNames = [];
+const ACC_COLORS = ["#4c8dff", "#e0559b", "#2fbf71", "#f0a030", "#9b6bff", "#20b5c8"];
+const byId = new Map();  // foto-id -> item (met acc = account-index)
 let items = [], cursor = "", subPage = 1, hasMore = true, loading = false, gen = 0;
 const selected = new Set();
 const cells = new Map();
@@ -132,20 +140,39 @@ async function init() {
     if (c.login) $("#logout").style.display = "block";
   } catch {}
   const accs = await (await fetch("/api/accounts")).json();
-  if (account >= accs.length) account = 0;
+  accNames = accs.map(a => a.name);
+  accSel = new Set([...accSel].filter(i => i < accs.length));
+  if (!accSel.size) {  // oude instelling met één account overnemen
+    const old = +(localStorage.getItem("account") || 0);
+    accSel.add(old < accs.length ? old : 0);
+  }
   $("#tabs").innerHTML = "";
   accs.forEach(a => {
     const b = document.createElement("button");
-    b.className = "tab" + (a.id === account ? " active" : ""); b.textContent = a.name;
-    b.onclick = () => { account = a.id; localStorage.setItem("account", a.id);
-      document.querySelectorAll(".tab").forEach(x => x.classList.toggle("active", x === b)); reset(); };
+    b.className = "tab"; b.textContent = a.name; b.dataset.acc = a.id;
+    b.onclick = () => {
+      if (accSel.has(a.id)) { if (accSel.size === 1) return; accSel.delete(a.id); }  // minstens één
+      else accSel.add(a.id);
+      localStorage.setItem("accounts", JSON.stringify([...accSel]));
+      paintTabs(); reset();
+    };
     $("#tabs").appendChild(b);
   });
+  paintTabs();
   reset();
 }
 
+function paintTabs() {
+  document.querySelectorAll(".tab").forEach(b => {
+    const on = accSel.has(+b.dataset.acc);
+    b.classList.toggle("active", on);
+    b.style.background = on ? ACC_COLORS[+b.dataset.acc % ACC_COLORS.length] : "";
+    b.style.borderColor = on ? ACC_COLORS[+b.dataset.acc % ACC_COLORS.length] : "";
+  });
+}
+
 function reset() {
-  gen++; loading = false; items = []; cursor = ""; subPage = 1; hasMore = true; cells.clear(); clearSel();
+  gen++; loading = false; items = []; cursor = ""; subPage = 1; hasMore = true; cells.clear(); byId.clear(); clearSel();
   $("#list").innerHTML = ""; lastDay = null; loadMore();
 }
 
@@ -159,7 +186,8 @@ async function loadMore() {
     const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 45000);
     let r;
     try {
-      r = await fetch(`/api/assets?account=${account}&before=${encodeURIComponent(cursor)}&page=${subPage}`,
+      const accParam = [...accSel].sort((a, b) => a - b).join(",");
+      r = await fetch(`/api/assets?accounts=${accParam}&before=${encodeURIComponent(cursor)}&page=${subPage}`,
                       { signal: ctrl.signal, cache: "no-store" });
     } catch (e) { throw new Error(e.name === "AbortError" ? "geen antwoord binnen 45 s" : "geen verbinding"); }
     finally { clearTimeout(to); }
@@ -187,7 +215,7 @@ async function loadMore() {
 }
 
 function addItem(it) {
-  items.push(it);
+  items.push(it); byId.set(it.id, it);
   if (it.date !== lastDay || !lastGrid?.isConnected) {  // ook als de laatste dag net leeg is gemaakt
     lastDay = it.date;
     const h = document.createElement("div"); h.className = "day";
@@ -198,9 +226,14 @@ function addItem(it) {
     $("#list").append(h, lastGrid);
   }
   const c = document.createElement("div"); c.className = "cell"; c.dataset.id = it.id;
-  c.innerHTML = `<img loading="lazy" src="/api/thumb/${account}/${it.id}" alt=""
+  c.innerHTML = `<img loading="lazy" src="/api/thumb/${it.acc}/${it.id}" alt=""
     onerror="this.parentElement.classList.add('noimg')"><span class="check"></span>` +
     (it.video ? `<span class="vid">▶ ${fmtDur(it.duration)}</span>` : "");
+  if (accSel.size > 1) {  // van wie is deze foto?
+    const w = document.createElement("span"); w.className = "who";
+    w.textContent = (accNames[it.acc] || "?").charAt(0).toUpperCase();
+    w.style.background = ACC_COLORS[it.acc % ACC_COLORS.length]; c.appendChild(w);
+  }
   bindPress(c, it.id);
   cells.set(it.id, c); lastGrid.appendChild(c);
 }
@@ -262,7 +295,8 @@ function removeItems(ids) {
     const grid = c.parentElement; c.remove(); cells.delete(id); selected.delete(id);
     if (!grid.children.length) { grid.previousElementSibling?.remove(); grid.remove(); }
   });
-  items = items.filter(i => !ids.includes(i.id));
+  const gone = new Set(ids);
+  items = items.filter(i => !gone.has(i.id)); ids.forEach(id => byId.delete(id));
   updateBar();
 }
 
@@ -274,15 +308,22 @@ async function act(kind, ids) {
   const done = [], failed = [];
   ids.forEach(id => cells.get(id)?.classList.add("busy"));
   setButtons(false);
-  for (let i = 0; i < ids.length; i += chunk) {
-    const part = ids.slice(i, i + chunk);
-    toast(`${label}… ${Math.min(i + chunk, ids.length)}/${ids.length}`, 0);
-    try {
-      const r = await fetch(`/api/${kind}`, { method:"POST", headers:{ "Content-Type":"application/json" },
-        body: JSON.stringify({ account, ids: part }) });
-      if (!r.ok) throw new Error(r.status);
-      const res = await r.json(); done.push(...res.done); failed.push(...res.failed);
-    } catch (e) { failed.push(...part); }
+  // Per eigenaar groeperen: elke foto gaat met de key van zijn eigen account
+  const perAcc = new Map();
+  ids.forEach(id => { const a = byId.get(id)?.acc; if (a === undefined) { failed.push(id); return; }
+    if (!perAcc.has(a)) perAcc.set(a, []); perAcc.get(a).push(id); });
+  let n = 0;
+  for (const [acc, accIds] of perAcc) {
+    for (let i = 0; i < accIds.length; i += chunk) {
+      const part = accIds.slice(i, i + chunk); n += part.length;
+      toast(`${label}… ${n}/${ids.length}`, 0);
+      try {
+        const r = await fetch(`/api/${kind}`, { method:"POST", headers:{ "Content-Type":"application/json" },
+          body: JSON.stringify({ account: acc, ids: part }) });
+        if (!r.ok) throw new Error(r.status);
+        const res = await r.json(); done.push(...res.done); failed.push(...res.failed);
+      } catch (e) { failed.push(...part); }
+    }
   }
   failed.forEach(id => cells.get(id)?.classList.remove("busy"));
   removeItems(done);
@@ -303,19 +344,19 @@ function openViewer(i) {
   if (viewIdx < 0) history.pushState({ viewer:1 }, "");  // terugknop sluit de viewer
   viewIdx = i; const it = items[i];
   $("#viewer").classList.add("open");
-  $("#vname").textContent = `${it.name || ""} · ${fmtDay(it.date)}`;
+  $("#vname").textContent = (accSel.size > 1 ? `${accNames[it.acc] || ""} · ` : "") + `${it.name || ""} · ${fmtDay(it.date)}`;
   const m = $("#vmedia"); m.innerHTML = "";
   if (it.video) {
     const v = document.createElement("video");
-    v.src = `/api/video/${account}/${it.id}`; v.controls = true; v.autoplay = true; v.playsInline = true;
-    v.poster = `/api/preview/${account}/${it.id}`; m.appendChild(v);
+    v.src = `/api/video/${it.acc}/${it.id}`; v.controls = true; v.autoplay = true; v.playsInline = true;
+    v.poster = `/api/preview/${it.acc}/${it.id}`; m.appendChild(v);
   } else {
     const img = document.createElement("img");
     img.onerror = () => {
       const d = document.createElement("div"); d.className = "noprev";
       d.textContent = `Geen voorbeeld beschikbaar · ${it.name || ""}`; m.replaceChildren(d);
     };
-    img.src = `/api/preview/${account}/${it.id}`; m.appendChild(img);
+    img.src = `/api/preview/${it.acc}/${it.id}`; m.appendChild(img);
   }
   if (i > items.length - 20) loadMore();
 }

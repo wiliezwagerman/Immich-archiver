@@ -7,8 +7,10 @@ selecteer je meerdere foto's en kies je:
   wordt gecontroleerd en pas daarna wordt de foto uit het telefoonaccount verwijderd.
 - **Verwijderen**: de foto gaat naar de prullenbak van de eigenaar (30 dagen terug te zetten).
 
-Werkt per account (bovenaan wisselen), ook voor foto's van je partner, omdat elke actie met
-de API-key van de eigenaar wordt uitgevoerd. De keys blijven op de server.
+Bovenaan zet je één of meer accounts aan. Met meerdere aan komen hun foto's samen in één
+tijdlijn, met per foto een gekleurde letter van de eigenaar. Elke actie gaat met de API-key van
+de eigenaar van die foto, ook bij een gemengde selectie. Per account zie je alleen de eigen
+foto's, geen foto's die een partner met dat account deelt. De keys blijven op de server.
 
 ## Installeren
 
